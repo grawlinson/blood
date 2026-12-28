@@ -725,7 +725,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               trap "chown -R $HOST_UID:$HOST_GID /scratch" EXIT
               apt-get update -qq > /scratch/logs/apt.log 2>&1
-              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates >> /scratch/logs/apt.log 2>&1
+              apt-get install -yqq --no-install-recommends clang lld llvm libclang-rt-dev binutils file gzip tar coreutils ca-certificates qemu-user >> /scratch/logs/apt.log 2>&1
               clang --version | head -n 1 > /scratch/logs/toolchain.log
               ld.bfd --version | head -n 1 >> /scratch/logs/toolchain.log
               ld.lld --version | head -n 1 >> /scratch/logs/toolchain.log

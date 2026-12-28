@@ -1091,6 +1091,16 @@ priv fn resolve_target(mut report: AssetReport, name: str, stem: str, want_targe
 @derive(Copy)
 priv enum ElfRole { Executable, SharedLib }
 
+/// Whether a Linux x86-64 asset must run on every x86-64 CPU: each `-baseline` asset, and the
+/// `blood` compiler's one `linux-x86_64` archive. Other `linux-x86_64` tools ship as x86-64-v3.
+priv fn needs_x86_64_baseline(name: str, target: ReleaseTarget) -> bool {
+    match target {
+        ReleaseTarget.LinuxX86_64Baseline => true,
+        ReleaseTarget.LinuxX86_64 => name == "blood",
+        _ => false,
+    }
+}
+
 /// Every ELF64 fact the Linux assets must satisfy: architecture, `PT_INTERP`, no `DT_RELR`,
 /// GLIBC <= `ceiling`, the declared x86-64 ISA level, a baseline code scan and the `DT_NEEDED`
 /// allowlist.
@@ -1151,8 +1161,21 @@ priv fn check_elf(mut report: AssetReport, target: ReleaseTarget, role: ElfRole,
     check_relr_glibc(mut report, bytes, file, has_relr, dyn_unreadable, elf_links_libc(has_interp, needed.view_of()), ceiling)
 
     let note_opt: Option<binfmt.X86IsaNote> = binfmt.x86_isa_needed(bytes, file)
-    match target {
-        ReleaseTarget.LinuxX86_64 => match note_opt {
+    if needs_x86_64_baseline(report.name, target) {
+        let is_compiler: bool = target is ReleaseTarget.LinuxX86_64
+        let subject: str = if is_compiler { "a Linux compiler asset" } else { "a -baseline asset" }
+        let hint: str = if is_compiler { "build with BLOOD_CPU=x86-64" } else { "build with -march=x86-64 or ship the linux-x86_64 asset" }
+        check_elf_baseline_isa(mut report, bytes, file, subject, hint)
+        match note_opt {
+            .None => record(mut report, CheckTag.Isa, CheckState.Fail, "the .note.gnu.property section cannot be read; fail closed"),
+            .Some(note) => {
+                if binfmt.declares_above_baseline(note) {
+                    record(mut report, CheckTag.Isa, CheckState.Fail, "declares x86-64-v2/v3/v4: that note promises CPUs ${subject} must not need")
+                }
+            },
+        }
+    } else if target is ReleaseTarget.LinuxX86_64 {
+        match note_opt {
             .None => record(mut report, CheckTag.Isa, CheckState.Fail, "the .note.gnu.property section cannot be read; fail closed"),
             .Some(note) => {
                 if binfmt.declares_x86_64_v3(note) {
@@ -1161,19 +1184,7 @@ priv fn check_elf(mut report: AssetReport, target: ReleaseTarget, role: ElfRole,
                     record(mut report, CheckTag.Isa, CheckState.Fail, "the .note.gnu.property does not declare x86-64-v3 (link with -z x86-64-v3 so the note matches the code)")
                 }
             },
-        },
-        ReleaseTarget.LinuxX86_64Baseline => {
-            check_elf_baseline_isa(mut report, bytes, file)
-            match note_opt {
-                .None => record(mut report, CheckTag.Isa, CheckState.Fail, "the .note.gnu.property section cannot be read; fail closed"),
-                .Some(note) => {
-                    if binfmt.declares_above_baseline(note) {
-                        record(mut report, CheckTag.Isa, CheckState.Fail, "declares x86-64-v2/v3/v4: that note promises CPUs a -baseline asset must not need")
-                    }
-                },
-            }
-        },
-        _ => (),
+        }
     }
 
     if dyn_unreadable {
@@ -1250,7 +1261,7 @@ priv fn baseline_isa_finish(acc: BaselineIsaAcc, mut report: AssetReport, subjec
 /// Scans every non-`SHT_NOBITS` `SHF_EXECINSTR` section of a baseline ELF64 x86-64 image, failing
 /// closed on unreadable executable sections, cumulative executable size exceeding the file length,
 /// missing/empty `.text`, or undecodable bytes.
-priv fn check_elf_baseline_isa(mut report: AssetReport, bytes: [u8], file: binfmt.Elf64File) {
+priv fn check_elf_baseline_isa(mut report: AssetReport, bytes: [u8], file: binfmt.Elf64File, subject: str, hint: str) {
     let text_idx: Option<u64> = binfmt.find_section(bytes, file, ".text")
     let acc = BaselineIsaAcc {}
     let i: u64 = 0u64
@@ -1267,7 +1278,7 @@ priv fn check_elf_baseline_isa(mut report: AssetReport, bytes: [u8], file: binfm
         }
         i += 1u64
     }
-    baseline_isa_finish(acc, mut report, "a -baseline asset", "build with -march=x86-64 or ship the linux-x86_64 asset")
+    baseline_isa_finish(acc, mut report, subject, hint)
 }
 
 /// Scans every executable section of a Windows x86-64 compiler PE32+ image (clamped to
@@ -1774,8 +1785,7 @@ priv fn is_shared_lib_key(key: str) -> bool {
 
 /// Gates every bundled `std-store/**/*.so` and `std-store/**/*.so.[0-9]*` regular file in a Linux
 /// compiler tarball against the same leak, architecture, `DT_RELR`, numeric `--max-glibc`,
-/// `DT_NEEDED`, and (for `-baseline`) ISA rules as the shipped executables, without requiring the
-/// executable-only `x86-64-v3` note.
+/// `DT_NEEDED`, and baseline ISA rules as the shipped executables.
 priv fn check_store_shared_libs(mut report: AssetReport, entries: [ArchiveEntry], target: ReleaseTarget, ceiling: str) {
     match target {
         ReleaseTarget.LinuxX86_64 | ReleaseTarget.LinuxX86_64Baseline | ReleaseTarget.LinuxArm64 => (),

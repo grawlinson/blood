@@ -13,7 +13,7 @@
 #   - validate the AlmaLinux 8 glibc 2.28 sysroot and probe the wrapper's link path;
 #   - stage the compiler bootstrap closure via tools/stage-bootstrap-ws.sh
 #     (tools/bootstrap-members.txt) and build blood.drive.main directly with the seed in Release (no --dev):
-#     LLVM -O3, x86-64-v3 (linux-x86_64) or generic (linux-arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on linux-x86_64);
+#     LLVM -O3, baseline x86-64 (linux-x86_64) or generic (linux-arm64), no DT_RELR, BLOOD_OBJ_CACHE=0, BLOOD_JOBS (2), plus optional ThinLTO (and PGO on linux-x86_64);
 #   - build the sealed std-store with the new compiler (blood build --std-store);
 #   - build Release bdev.main (blood-dev) with the new compiler in a minimal workspace and separate
 #     store using the same AlmaLinux 8 sysroot wrapper, and strip it;
@@ -27,7 +27,7 @@
 #
 # Environment:
 #   BLOOD_CLANG        clang to use (default: clang); needs ld.bfd for native non-LTO (or ld.lld for ThinLTO or linux-arm64 cross builds).
-#   BLOOD_RELEASE_LTO  'off' (default) or 'thin' (links via ld.lld; emits x86-64-v3 note on native linux-x86_64 only).
+#   BLOOD_RELEASE_LTO  'off' (default) or 'thin' (links via ld.lld).
 #   BLOOD_RELEASE_PGO  '0' (default) or '1' (instrument, train on staged check/show/map/lint/emit-ir/test/lsp, rebuild;
 #                      needs llvm-profdata and clang's libclang_rt.profile runtime; unsupported on linux-arm64 cross builds).
 #   BLOOD_RELEASE_PROFDATA  optional pre-recorded merged .profdata file to reuse when BLOOD_RELEASE_PGO=1,
@@ -119,7 +119,7 @@ case $target in
         cross=0
         target_triple=x86_64-unknown-linux-gnu
         gcc_triple=x86_64-redhat-linux
-        blood_cpu=x86-64-v3
+        blood_cpu=x86-64
         ;;
     linux-arm64)
         cross=1
@@ -417,6 +417,9 @@ if [ "$cross" = 1 ]; then
 else
     need strip "install binutils"
     strip_cmd=strip
+    # The strict release gate boots both baseline binaries on emulated pre-AVX2 CPUs.
+    command -v qemu-x86_64 >/dev/null 2>&1 || command -v qemu-x86_64-static >/dev/null 2>&1 ||
+        die "missing qemu-x86_64; install qemu-user"
     qemu_arm=
     run_sysroot=
     host_blood=
@@ -511,43 +514,8 @@ if ! "$clang" --target="$target_triple" --sysroot="$sysroot" --gcc-toolchain="$s
     die "cannot compile tools/linux-glibc228-compat.c against the sysroot"
 fi
 
-isa_obj=
-isa_lds=
-if [ "$use_lld" = 1 ] && [ "$cross" = 0 ]; then
-    # ld.lld ignores -z x86-64-v3 and drops GNU_PROPERTY_X86_ISA_1_NEEDED from input
-    # .note.gnu.property sections. Place the note in a custom input section and map it into the
-    # output .note.gnu.property via INSERT AFTER so ld.lld emits both PT_GNU_PROPERTY and PT_NOTE.
-    isa_src=$work/cc/isa-x86-64-v3.S
-    isa_obj=$work/cc/isa-x86-64-v3.o
-    isa_lds=$work/cc/isa-x86-64-v3.lds
-    cat > "$isa_src" <<'ISA_ASM' || die "cannot write x86-64-v3 property note assembly"
-.section .note.blood.isa,"a",@note
-.p2align 3
-.long 4          /* n_namesz: "GNU\0" */
-.long 16         /* n_descsz: one 8-byte-padded GNU property */
-.long 5          /* NT_GNU_PROPERTY_TYPE_0 */
-.asciz "GNU"
-.long 0xc0008002 /* GNU_PROPERTY_X86_ISA_1_NEEDED */
-.long 4          /* pr_datasz */
-.long 0x4        /* GNU_PROPERTY_X86_ISA_1_V3 */
-.long 0          /* 8-byte alignment padding */
-.section .note.GNU-stack,"",@progbits
-ISA_ASM
-    if ! "$clang" --target=x86_64-unknown-linux-gnu -c "$isa_src" -o "$isa_obj" \
-        > "$work/logs/isa-note-build.log" 2>&1; then
-        cat "$work/logs/isa-note-build.log" >&2
-        die "cannot assemble x86-64-v3 GNU property note"
-    fi
-    cat > "$isa_lds" <<'ISA_LDS' || die "cannot write x86-64-v3 property note linker script"
-SECTIONS {
-  .note.gnu.property : ALIGN(8) { KEEP(*(.note.blood.isa)) }
-} INSERT AFTER .note.ABI-tag;
-ISA_LDS
-fi
-
 export BLOOD_RELEASE_CLANG=$clang BLOOD_RELEASE_SYSROOT=$sysroot BLOOD_RELEASE_COMPAT=$compat_obj
 export BLOOD_RELEASE_USE_LLD="$use_lld" BLOOD_RELEASE_LLD="$lld"
-export BLOOD_RELEASE_ISA_OBJ="$isa_obj" BLOOD_RELEASE_ISA_LDS="$isa_lds"
 export BLOOD_RELEASE_FLAG_DIR="$work/logs/cc-flags"
 if [ "$cross" = 1 ]; then
     export BLOOD_RELEASE_TARGET="$target_triple"
@@ -635,14 +603,6 @@ if [ "${BLOOD_RELEASE_USE_LLD:-0}" = 1 ]; then
     esac
     i=$((i+1))
   done
-  # Shared libraries have no .note.ABI-tag for the executable ISA linker script.
-  if [ "$shared" = 0 ] && [ -n "${BLOOD_RELEASE_ISA_OBJ:-}" ]; then
-    exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" \
-      --ld-path="$BLOOD_RELEASE_LLD" \
-      -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
-      "$@" "$compat" "$BLOOD_RELEASE_ISA_OBJ" -Wl,-T,"$BLOOD_RELEASE_ISA_LDS" \
-      -Wl,-z,nopack-relative-relocs -ldl -lpthread
-  fi
   exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" \
     --ld-path="$BLOOD_RELEASE_LLD" \
     -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
@@ -659,7 +619,6 @@ while [ $i -lt $n ]; do
   i=$((i+1))
 done
 exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" -fuse-ld=bfd \
-  -Wl,-z,x86-64-v3 \
   -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
   "$@" -Wl,-z,nopack-relative-relocs "$compat" -ldl -lpthread
 WRAPPER
@@ -775,7 +734,9 @@ if [ "$cross" = 1 ]; then
         die "sysroot probe binary is not ARM aarch64"
 else
     readelf -n "$work/tmp/probe" > "$work/tmp/probe.notes" 2>/dev/null || :
-    grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
+    if grep -Eq 'x86-64-v[234]' "$work/tmp/probe.notes"; then
+        die "sysroot probe binary declares an ISA level above baseline x86-64"
+    fi
 fi
 readelf -d "$work/tmp/probe" > "$work/tmp/probe.dyn" 2>/dev/null || :
 if grep -q '(RELR)' "$work/tmp/probe.dyn"; then

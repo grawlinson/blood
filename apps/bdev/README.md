@@ -17,7 +17,7 @@ blood build bdev.main -o target/bdev
 | `verify` | Tiered `check`/`lint`/`test` verification (normal or `--scrub` / nocache) across one or more directories |
 | `kaizen` | Repository hygiene, folder-shape, silent-clone, symbol, and zero-compatibility gates |
 | `ci` | Run CI suite helpers (`pkg-tests`, `clean-room`, `api-diff`, `ratchet-diff`; see `bdev ci --help`) |
-| `release-check` | Hermetic ELF64, Mach-O 64, and PE32+ release asset inspection via `pkg/binfmt`, the compiler's `std-store/` modes, and a qemu boot of `-baseline`/`arm64` Linux binaries |
+| `release-check` | Hermetic ELF64, Mach-O 64, and PE32+ release asset inspection via `pkg/binfmt`, the compiler's `std-store/` modes, and a qemu boot of baseline x86-64 (`-baseline` assets and the `blood` compiler) and `arm64` Linux binaries |
 | `release-diff` | Diff `gen-std-sig` outputs (`--old` / `--new` / `--out`), draft a release bundle (`api-diff.txt`, `commits.txt`, `breaking.txt`) against a prior `v*` tag (`--draft` / `--from` / `--root` / `--out`), or validate a `UPGRADE.md` draft for UTF-8, NUL bytes, non-emptiness, size, private references, and unreleased tooling (`--check` / `--max-bytes`) |
 | `pkg-snapshot` | Opt-in deterministic first-party package date-snapshot builder, verifier, and `nightly`/`stable` channel promoter (`build`, `verify`, `promote`) |
 | `receipt` | Capture and inspect build/test receipts |

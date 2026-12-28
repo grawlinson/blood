@@ -4,10 +4,16 @@
 /// fixture is built in memory from the helpers in `release_check_tests.blood`.
 namespace bdev;
 
-/// A clean linux-x86_64 ELF naming `glibc` as its one version need.
+/// A clean linux-x86_64 tool ELF (x86-64-v3 note) naming `glibc` as its one version need.
 priv fn parity_elf(glibc: str) -> Vec<u8> {
     let code: [u8; 2] = [0x90u8, 0xC3u8]
     elf_asset(false, glibc, true, code)
+}
+
+/// A clean linux-x86_64 compiler ELF: like [[parity_elf]], but baseline x86-64 with no v3 note.
+priv fn parity_compiler_elf(glibc: str) -> Vec<u8> {
+    let code: [u8; 2] = [0x90u8, 0xC3u8]
+    elf_asset(false, glibc, false, code)
 }
 
 /// `bytes` with `.gnu.version_r` retyped to `SHT_PROGBITS`, so the image names no version needs.
@@ -136,7 +142,7 @@ priv fn compiler_tar_report(archive: Vec<u8>, ceiling: str) -> AssetReport {
 }
 
 test "the POSIX compiler archive needs both blood and blood-dev at its root" {
-    let elf: Vec<u8> = parity_elf("GLIBC_2.27")
+    let elf: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
     let good: [TestMember; 8] = [
         member("blood", elf.view_of()),
         member("blood-dev", elf.view_of()),
@@ -194,7 +200,7 @@ test "the POSIX compiler archive needs both blood and blood-dev at its root" {
     assert failed_detail(nested_report, CheckTag.Manifest).contains("sits at bin/blood-dev")
 
     // blood passes; blood-dev alone exceeds the compiler's 2.27 ceiling.
-    let newer: Vec<u8> = parity_elf("GLIBC_2.28")
+    let newer: Vec<u8> = parity_compiler_elf("GLIBC_2.28")
     let dev_glibc: [TestMember; 6] = [
         member("blood", elf.view_of()),
         member("blood-dev", newer.view_of()),
@@ -207,7 +213,7 @@ test "the POSIX compiler archive needs both blood and blood-dev at its root" {
     assert !dev_report.passed
     assert failed_count(dev_report, CheckTag.Glibc) == 1u64
     assert passed_tag(dev_report, CheckTag.Glibc)
-    let dev_relr: Vec<u8> = elf_asset(true, "GLIBC_2.27", true, [0x90u8, 0xC3u8])
+    let dev_relr: Vec<u8> = elf_asset(true, "GLIBC_2.27", false, [0x90u8, 0xC3u8])
     let relr_members: [TestMember; 6] = [
         member("blood", elf.view_of()),
         member("blood-dev", dev_relr.view_of()),
@@ -392,7 +398,7 @@ test "bdev release-check --aarch64-sysroot parses both spellings and defaults to
     assert omitted
 }
 test "mixed-target archives without a CLI or filename target fail by pinning the first inferred target" {
-    let elf: Vec<u8> = parity_elf("GLIBC_2.27")
+    let elf: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
     let arm_elf: Vec<u8> = elf.clone()
     put16(mut arm_elf, 18u64, binfmt.EM_AARCH64.to_u64())
     let members: [TestMember; 6] = [
@@ -425,7 +431,7 @@ test "public org repository links pass while private or extended org repos fail 
     assert release_private_hit("ok ${org}/blood then bad ${org}/internal\n") is .Some(_)
     assert release_tooling_hit("https://github.com/${org}/internal\n", "blood") is .Some(_)
     // A compiler archive carrying README.md's public releases link passes.
-    let elf: Vec<u8> = parity_elf("GLIBC_2.27")
+    let elf: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
     let members: [TestMember; 6] = [
         member("blood", elf.view_of()),
         member("blood-dev", elf.view_of()),
@@ -1121,7 +1127,7 @@ priv fn store_tar_gz(members: [TestMember]) -> Vec<u8> fails { tar.Error } {
 
 /// The compiler tarball's members without a store: both programs and the license files.
 priv fn compiler_members() -> Vec<TestMember> {
-    let elf: Vec<u8> = parity_elf("GLIBC_2.27")
+    let elf: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
     let all: Vec<TestMember> = []
     all.push(member("blood", elf.view_of()))
     all.push(member("blood-dev", elf.view_of()))
@@ -1336,7 +1342,13 @@ test "with no qemu on PATH the CPU boot is a stated skip, and --strict fails on 
         check_cpu(mut arm, elf.view_of(), false, RELEASE_AARCH64_SYSROOT)
         assert cpu_detail(arm, CheckState.Skip) == "qemu-aarch64 is not installed; the cross run was not re-done"
 
-        // Only -baseline and arm64 boot under qemu; a v3 x86-64 asset adds no [cpu] line.
+        // The linux-x86_64 compiler is baseline, so it needs the qemu boot too.
+        let compiler: AssetReport = check_release_asset("blood", elf.view_of(), .None, .Some("linux-x86_64"), true, RELEASE_GLIBC_CEILING)
+        check_cpu(mut compiler, elf.view_of(), true, RELEASE_AARCH64_SYSROOT)
+        assert cpu_detail(compiler, CheckState.Skip) == "qemu-x86_64 is not installed; the Nehalem/qemu64 boots were not re-run"
+        assert !compiler.passed
+
+        // Only baseline and arm64 assets boot under qemu; a v3 x86-64 tool adds no [cpu] line.
         let v3: AssetReport = check_release_asset("bgrep", elf.view_of(), .None, .Some("linux-x86_64"), true, RELEASE_GLIBC_CEILING)
         let before: u64 = v3.lines.len()
         check_cpu(mut v3, elf.view_of(), true, RELEASE_AARCH64_SYSROOT)
@@ -1602,7 +1614,7 @@ test "compiler archives reject duplicate pin members and NUL bytes in pin files"
 }
 
 test "manifest rejects missing or non-regular THIRD-PARTY-NOTICES.md" {
-    let elf: Vec<u8> = parity_elf("GLIBC_2.27")
+    let elf: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
     let pe: Vec<u8> = pe_asset("KERNEL32.dll")
 
     // (a) A POSIX compiler tarball without THIRD-PARTY-NOTICES.md fails the manifest.
@@ -2371,6 +2383,31 @@ priv fn store_so_tar(so: [u8], path: str = "std-store/k2-std/libblood_rt_dev.so"
     store_tar_gz(tree.view_of())?
 }
 
+test "the linux-x86_64 compiler must be baseline x86-64 while other tools stay x86-64-v3" {
+    let clean: Vec<u8> = parity_compiler_elf("GLIBC_2.27")
+    let v3_note: Vec<u8> = parity_elf("GLIBC_2.27")
+    let vex: Vec<u8> = elf_asset(false, "GLIBC_2.27", false, b"\xc5\xf8\x77\xc3")
+    let ok: AssetReport = compiler_tar_report(tar_gz_asset(compiler_members().view_of())?, "2.27")
+    assert ok.passed && passed_tag(ok, CheckTag.Isa)
+
+    // Members 0 and 1 are blood and blood-dev: each is refused for a v3 note and for VEX code.
+    for i in 0u64..2u64 {
+        let name: str = if i == 0u64 { "blood" } else { "blood-dev" }
+        let noted: Vec<TestMember> = compiler_members()
+        noted[i] = member(name, v3_note.view_of())
+        let noted_rep: AssetReport = compiler_tar_report(tar_gz_asset(noted.view_of())?, "2.27")
+        assert !noted_rep.passed && failed_detail(noted_rep, CheckTag.Isa).contains("a Linux compiler asset must not need")
+        let coded: Vec<TestMember> = compiler_members()
+        coded[i] = member(name, vex.view_of())
+        let coded_rep: AssetReport = compiler_tar_report(tar_gz_asset(coded.view_of())?, "2.27")
+        assert !coded_rep.passed && failed_detail(coded_rep, CheckTag.Isa).contains("BLOOD_CPU=x86-64")
+    }
+
+    // The same bytes under a tool name keep the opposite rule: the v3 note is required.
+    assert check_release_asset("bgrep", v3_note.view_of(), .None, .Some("linux-x86_64"), true, "2.27").passed
+    assert failed_tag(check_release_asset("bgrep", clean.view_of(), .None, .Some("linux-x86_64"), true, "2.27"), CheckTag.Isa)
+}
+
 test "Linux compiler tarball gates bundled std-store shared libraries" {
     let nop_ret: [u8; 2] = [0x90u8, 0xC3u8]
     // Clean .so without PT_INTERP or x86-64-v3 note passes linux-x86_64 at GLIBC_2.27.
@@ -2428,9 +2465,11 @@ test "Linux compiler tarball gates bundled std-store shared libraries" {
     assert compiler_tar_report(store_so_tar(b"plain text", "std-store/k2-std/libfoo.so.txt")?, "2.27").passed
     assert !is_shared_lib_key("std-store/dir.so.1/note.txt") && !is_shared_lib_key("std-store/k2-std/libfoo.so.")
 
-    // On linux-x86_64-baseline, VEX inside a bundled .so fails [isa].
+    // VEX inside a bundled .so fails [isa] on linux-x86_64 and linux-x86_64-baseline.
     let base_exe: Vec<u8> = elf_asset(false, "GLIBC_2.27", false, nop_ret)
     let vex_so: Vec<u8> = parity_so(false, "GLIBC_2.27", b"\xc5\xf8\x77\xc3")
+    let vex_so_rep: AssetReport = compiler_tar_report(store_so_tar(vex_so.view_of())?, "2.27")
+    assert !vex_so_rep.passed && failed_detail(vex_so_rep, CheckTag.Isa).contains("Vex")
     let base_members: Vec<TestMember> = [
         member("blood", base_exe.view_of()),
         member("blood-dev", base_exe.view_of()),

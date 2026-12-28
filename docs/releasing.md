@@ -113,7 +113,8 @@ it.
   use `apps/bdev`, `pkg/tar`, `pkg/toml` and `pkg/tls`, so those four can still stop a release.
 - `blood-dev release-check --strict` must pass on every archive.
 - `tools/build-linux-compiler-release.sh` documents the Linux build. It links against glibc 2.28,
-  so `blood` needs no symbol newer than 2.27.
+  so `blood` needs no symbol newer than 2.27. `blood`, `blood-dev` and the bundled runtime are built with
+  `BLOOD_CPU=x86-64`, and the gate boots both programs under `qemu-x86_64` as pre-AVX2 CPUs.
 
 On Linux, glibc 2.28 or earlier lacks `posix_spawn_file_actions_addchdir_np`: `std.sys.Command`
 starts a child in another directory via `fork`, `chdir`, and `execve`; direct `std.sys.actions_dir`
